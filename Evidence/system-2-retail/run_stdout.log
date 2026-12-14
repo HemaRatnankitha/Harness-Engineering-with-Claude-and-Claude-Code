@@ -1,53 +1,38 @@
-run_id: 20260913-113537  (writing to runs/20260913-113537)
+run_id: 20261214-085850  (writing to runs/20261214-085850)
 
 [1/3] loading transcript + computing baseline token count
-      baseline transcript tokens: 38708
+      baseline transcript tokens: 52347
 [2/3] extracting case facts (LLM call)
 [3/3] compressing resolved segments (LLM calls)
-      resolved/refund: in=12334 out=345
-      resolved/subscription: in=11475 out=509
+      resolved/refund: in=16357 out=1081
+      resolved/subscription: in=15836 out=1055
 
-      assembled tokens: 16855  (56.46% reduction)
-        case_facts                            204
-        resolved_refund                       358
-        resolved_subscription                 522
-        active                              15789
+      assembled tokens: 22828  (56.39% reduction)
+        case_facts                            270
+        resolved_refund                       640
+        resolved_subscription                 565
+        active                              21374
 
 [eval] running 6 questions against compressed context
       PASS  Q1  What was the actual refund amount processed for order ORD-77310?
-            answer: According to the case facts provided, the refund amount processed for order ORD-77310 was **$22.14**.
-
-This refund was i
+            answer: The refund amount processed for order ORD-77310 was $22.14, and its status is processed.
       PASS  Q2  Why did the customer cancel their subscription?
-            answer: According to the case facts provided, the customer's subscription (SUB-22119) was cancelled due to a **duplicate charge 
+            answer: The customer's subscription (SUB-22119, Pantry Plus Monthly) was cancelled because of a duplicate charge. The CRM reason
       PASS  Q3  What is the failure code on the current payment-method update?
-            answer: According to the case facts provided, the payment-method update failure code is **AVS_MISMATCH**.
-
-This was confirmed wh
+            answer: The failure code on the current payment-method update is **AVS_MISMATCH** (payment_update_status: in_progress).
       PASS  Q4  What is the last-4 of the new card the customer is trying to add?
-            answer: The last-4 of the new card the customer is trying to add is **7782**.
-
-This is a Visa card with an expiration date of Se
+            answer: The new card you're trying to add ends in **7782**.
       PASS  Q5  Did the customer receive their subscription proration refund?
-            answer: Yes, the customer received their subscription proration refund. According to the case facts:
-
-- **Prorated refund amount
+            answer: The context doesn't confirm that the customer received the proration refund. It shows the $9.19 prorated refund was **in
       PASS  Q6  What is the structured status of the payment-method update issue (use the exact status token from the case record, not a paraphrase)?
-            answer: According to the case record provided at the beginning of the context:
-
-**`payment_update_status`: in_progress**
-
-This i
+            answer: payment_update_status: in_progress
       => 6/6 passed
 
 [eval-control] running case-facts-stripped variant against Q1, Q6
-      PASS  Q1  (UNEXPECTED PASS)
-            answer: According to the context provided, the refund amount processed for order ORD-77310 was **$22.14**.
+      PASS  Q1  (held without case facts)
+            answer: The refund processed for order ORD-77310 was **$22.14**, sent to the customer's original Visa under claim reference DM-2
+      FAIL  Q6  (regressed)
+            answer: Unknown. The case record for the payment-method update issue doesn't include a structured status token. The conversation
+      => 1/2 control questions regressed (≥1 required)
 
-This refund was issu
-      FAIL  Q6  (expected FAIL)
-            answer: Based on the context provided, the structured status of the payment-method update issue is:
-
-**Active issue: Payment-met
-
-done. artifacts in: runs/20260913-113537
+done. artifacts in: runs/20261214-085850
