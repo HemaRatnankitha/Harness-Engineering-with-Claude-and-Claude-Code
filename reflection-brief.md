@@ -5,11 +5,12 @@
 
 Replace each `→` with your answer. **Every answer cites at least one artifact from your own runs** — a run ID, file path, token count, claim outcome, or test count. Uncited answers do not pass. 3–6 sentences each unless noted. Paste short artifact snippets where they help.
 
+
 **Environment**
 
-- Model(s): `claude-sonnet-4-6` (System 1 primary run) and `claude-haiku-4-5-20251001` (System 1 first run + System 2 default); System 3 needs no API; System 4 ran offline against a recorded response. All API traffic routed through the Vocareum gateway (`ANTHROPIC_BASE_URL=https://claude.vocareum.com`).
-- OS / Python: macOS (darwin 25.6.0); Python 3.12.3 in a separate `.venv` per system (`anthropic==0.39.0` for System 1 vs `0.69.0` for System 2, so they cannot share an env).
-- Approx. API spend: ~$1.05 total (System 1: $0.1103 haiku + $0.7256 sonnet for the post-fix run of record `20260913_131144` in `evidence/system-1-claims/summary.md`, plus iteration re-runs; System 2: ~$0.20; smoke tests negligible).
+- Model(s): System 1: `claude-haiku-5-5` (submitted run); System 2: `claude-haiku-5-5` (runtime default; transcript authoring used `claude-sonnet-5-5`); System 3: no API model required; System 4: `claude-sonnet-5-5` (configured default; actual runtime override not verified).
+- OS / Python: Linux; Python 3.13.18 in the verified test environment.
+- Approx. API spend: System 1 submitted run `20261211_112841`: approximately $0.0220 estimated. System 2 and System 4 costs are not included because their exact run costs have not been established from the verified artifacts.
 
 ---
 
@@ -18,87 +19,126 @@ Replace each `→` with your answer. **Every answer cites at least one artifact 
 ### System 1 — Agentic loop
 
 1. **Loop control.** Quote the `stop_reason` sequence from one trace. Name the file and function that decides continue-vs-stop, and how.
-   → From `evidence/system-1-claims/traces/claim_04_neighbor_injury.jsonl` (run of record `20260913_131144`) the per-turn `stop_reason` sequence is `tool_use → tool_use → tool_use → tool_use → end_turn` (turns 1–5). The decision lives in `run()` in `claims_intake/loop.py`: it runs a `while True:` and branches purely on `response.stop_reason` — it appends the assistant turn and `continue`s on `"tool_use"`, returns a `FinalState` on `"end_turn"`, and raises `UnexpectedStopReason` on anything else. No assistant text or turn counter is consulted; `stop_reason` is the only control signal crossing the model/harness boundary.
+   →In the claim_04_neighbor_injury trace, the stop_reason sequence was tool_use →`tool_use → tool_use → tool_use → tool_use → end_turn`. The function run() in loop.py controls whether the agent continues or stops. It processes tool calls and continues when the response has tool_use, and returns when it receives end_turn. Unexpected stop reasons raise an error instead of silently continuing. This makes the loop dependent on the model's explicit stop reason rather than a fixed turn count.
+Artifact: runs/20261211_112841/ — claim_04_neighbor_injury trace; loop.py.
 
 2. **Anti-pattern.** Name one anti-pattern `test_antipatterns.py` checks for. What would break in your run if the loop used it?
-   → `test_no_integer_literal_iteration_cap_in_loop` forbids a `while turn < N` / `for _ in range(N)` cap as the stopping mechanism (only a config-sourced `Budget` is allowed). In my sonnet run `claim_05_auto_collision` took 6 turns and `claim_02_stolen_bike` took 6 (`evidence/system-1-claims/summary.md`); a hardcoded cap of, say, 5 would have truncated those two mid-claim *before* `route_to_adjuster` fired, silently converting successful routes into incompletes. The companion `test_no_string_membership_against_text_in_loop` would likewise break control flow if the loop keyed off prose like `"done" in text`.
+   → One anti-pattern checked by test_antipatterns.py is a fixed integer-literal iteration cap in the agent loop. If the loop stopped after an arbitrary number of iterations, a claim requiring additional tool calls could terminate before classification or routing was complete. This would make execution dependent on an artificial limit instead of the model's stop_reason. The submitted System 1 test suite passed 30 tests, including the anti-pattern checks.
+Artifact: test_antipatterns.py; System 1 test result: 30 passed.
 
 3. **Tool design.** Pick two tools with overlapping inputs. How do the descriptions prevent misrouting? What did a structured tool error let the agent do that a generic string would not?
-   → `route_to_adjuster` and `escalate_to_human` (in `claims_intake/tools.py`) both terminate the claim and both take a summary field, so they overlap. Their descriptions both start `TERMINAL TOOL.` but give mutually exclusive triggers — route when "classification confidence is at least 0.6", escalate when "confidence is below 0.6 even after clarification" — which keeps the model from firing both. Structured errors follow `{"is_error": true, "error_category": ..., "is_retryable": ..., "message": ...}`; e.g. `route_to_adjuster` returns a `permanent`, non-retryable error `"classify_claim must be called before routing"` if prerequisites are missing, so the agent can self-correct by calling the missing tool rather than blindly retrying an opaque string.
+   → route_to_adjuster and escalate_to_human both accept information about the claim, but their descriptions distinguish normal adjuster routing from cases requiring human escalation. The routing tool requires a valid queue, summary, classification, and severity, while escalation requires a structured summary with fields such as root cause, case facts, recommended action, and confidence. Their descriptions help the model select the appropriate terminal action. Structured errors identify the specific validation failure, allowing the agent to correct its arguments or choose another action instead of interpreting an ambiguous generic error string.
+Artifact: System 1 tools.py and system_prompt.py.
 
 4. **Your numbers.** Quote the turn count and cost for one claim. How does it differ from the README sample, and why?
- → In run 20261211_112841, claim_04_neighbor_injury routed to the liability queue at high severity in 5 turns, using 21,859 input tokens and 1,247 output tokens, at an estimated cost of $0.0028 (exercises/03-dynamic-decomposition/solution/runs/20261211_112841/summary.md). The full eight-claim run cost $0.0220. This differs from the earlier Sonnet experiment because this run used Haiku, which has a lower token price. The result demonstrates why model identity and run ID must accompany cost comparisons.
+ → For claim_04_neighbor_injury, the submitted Haiku run used 5 turns, 21,859 input tokens, 1,247 output tokens, and an estimated cost of $0.0028. The full run processed eight fixtures at an estimated total cost of $0.0220. These figures differ from the older README/sample figures because the submitted evidence is from the later claude-haiku-5-5 run rather than the earlier Sonnet run. The actual submitted run is the correct source for this reflection.
+Artifact: runs/20261211_112841/summary.md.
 
 ### System 2 — Context strategy
 
 5. **The reduction.** From `budget.json`: baseline tokens, assembled tokens, reduction %. Which section dominates the assembled context, and why keep it verbatim?
-   → In runs/20261214-085850/budget.json, the baseline is 52,347 tokens and the assembled context is 22,828 tokens, a reduction of 56.39%. The active section dominates with 21,374 tokens, approximately 93.6% of the assembled context. It is the still-open payment-method-update issue, so it is preserved verbatim to retain the customer's exact wording, the AVS_MISMATCH failure code, and the payment-method status. The 270-token case_facts block separately preserves structured facts needed for reliable retrieval.
+   →The baseline context contained 52,347 tokens, while the assembled context contained 22,828 tokens, giving a 56.39% reduction. The active conversation section dominates the assembled context at 21,374 tokens. It is kept verbatim because recent unresolved conversation details can contain important wording, chronology, and user intent that could be lost through summarization. The resolved sections are compressed to save tokens while preserving the current active discussion.
+Artifact: 04-assemble-and-locate/solution/runs/20261214-085850/budget.json.
 
 6. **Summarize vs preserve.** State the rule for what gets summarized vs kept byte-exact, citing your per-section token numbers.
-   → The rule is to summarize resolved conversations while preserving the active conversation byte-exact. In runs/20261214-085850/budget.json, the resolved refund section is compressed to 640 tokens from 16,357 input tokens, while the resolved subscription section is compressed to 565 tokens from 15,836 input tokens. The active section remains at 21,374 tokens, and the structured case_facts block occupies just 270 tokens. This balances context reduction with the need to preserve exact information for unresolved customer requests.
-
+   →The rule is to summarize resolved historical information while preserving active conversation content and exact operational facts that must not be altered. In my assembled context, the resolved refund section used 640 tokens, the resolved subscription section used 565 tokens, and case facts used 270 tokens. The active section retained 21,374 tokens. This approach reduces repeated historical context while protecting recent conversation details and important structured facts.
+Artifact: budget.json, especially per_section_tokens.
 7. **Facts block.** Compare `eval.jsonl` to `eval_control.jsonl`. Which question regressed, and what does that prove?
-  → runs/20261214-085850/eval.jsonl shows 6/6 questions passing with the case-facts block included. In runs/20261214-085850/eval_control.jsonl, removing the facts block causes Q6 to fail: the model cannot recover the exact structured status token in_progress. Q1 still passes because the $22.14 refund amount is also available in the retained conversation history. This demonstrates that the facts block is particularly valuable for preserving exact structured fields that may otherwise be lost during summarization.
+  → All six questions in eval.jsonl passed with the assembled facts block. In eval_control.jsonl, Q6 failed because the model could not recover the exact structured status payment_update_status: in_progress without the facts block. Q1 still passed because the refund amount of $22.14 could be recovered from conversation history. This proves that conversation history alone may not reliably preserve exact operational state, and a structured facts block provides important information that summarization or conversational recall can miss.
+Artifact: eval.jsonl and eval_control.jsonl.
 
 ### System 3 — Claude Code config
 
 8. **Path-scoped rules.** Quote the glob frontmatter from one rule file. Why is it better than a directory-level CLAUDE.md for cross-cutting conventions?
-   → From `evidence/system-3-claude-code/config_snippets.txt`, `.claude/rules/tests.md` declares:
+→ My tests.md rule uses the following frontmatter:
 
-   ```yaml
-   paths:
-     - "**/*.test.tsx"
-     - "**/*.test.ts"
-   ```
+```yaml
+description: Conventions for test files (co-located *.test.ts and *.test.tsx)
+paths:
+  - "**/*.test.tsx"
+  - "**/*.test.ts"
+```
 
-   A single glob rule activates for co-located test files *anywhere* in the monorepo — under both `src/components/**` and `src/api/**` — whereas a directory-level `CLAUDE.md` would force you to duplicate the same testing conventions into every directory that happens to hold tests, and they'd drift out of sync. `.claude/rules/api.md` scopes narrowly with `paths: ["src/api/**/*"]`, so API conventions never leak into React edits.
+
+
+This applies testing conventions to matching files throughout the repository, regardless of their directory. It is better than putting everything in a directory-level CLAUDE.md because the rule follows the file type and applies consistently across different project areas. It also avoids loading testing-specific instructions into unrelated source files.
+Artifact: 02-author-project-scoped-review-command/solution/.claude/rules/tests.md.
 
 9. **Forked skill.** Quote the `context: fork` and `allowed-tools` lines. What does running forked + read-only buy you? What breaks without it?
-   → From `evidence/system-3-claude-code/config_snippets.txt`, `.claude/skills/deploy-check/SKILL.md` sets `context: fork` and an `allowed-tools:` list of read-only entries (`Read`, `Grep`, `Glob`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)`, `Bash(git rev-parse:*)`, `Bash(git ls-files:*)`, `Bash(gh pr view:*)`). Forked + read-only buys isolation and safety: the pre-deploy validation runs in a sub-agent whose verbose output never pollutes the main session's context, and the allowlist makes it structurally incapable of writing files or triggering a deploy. Without `context: fork` the check's output balloons the main context; without the read-only allowlist a "check" could mutate the repo or actually push.
+ → The deploy-check skill includes:
+
+```yaml
+context: fork
+allowed-tools:
+  - Read
+  - Grep
+  - Glob
+```
+
+
+It also restricts shell commands to read-oriented Git and GitHub checks. Running it in a fork keeps verbose intermediate investigation separate from the main conversation, while the read-only allowlist prevents accidental edits, deployments, or other state-changing actions. Without these restrictions, investigation could clutter the main context or unintentionally modify project state.
+
+Artifact: 03-author-forked-deploy-check-skill/solution/.claude/skills/deploy-check/SKILL.md.
 
 10. **Scope.** From the validator output: project-level vs user-level scope. Give one example of each from this config.
-    → The validator prints `OK` / exit 0 (`evidence/system-3-claude-code/validator_stdout.log`) after checking the project-level `.claude/` hierarchy committed to the repo — `claude_tree.txt` shows `.claude/rules/`, `.claude/commands/review.md`, and `.claude/skills/deploy-check/SKILL.md`, all project-scoped (shared with the whole team via version control). A user-level example is a personal `~/.claude/CLAUDE.md` — the same instruction location but scoped to one engineer's machine and not validated by `python -m ecommerce_team_config .`, which only walks the project tree.
+    → The submitted configuration demonstrates project-level scope: for example,`.claude/rules/tests.md` and `.claude/commands/review.md`apply within this repository and define team conventions for this project. A user-level configuration would be a personal Claude Code preference that applies across repositories, but that scope is not represented in my submitted capstone artifacts. Therefore, the verified evidence from this project demonstrates project-level scope, not user-level scope. Artifacts: 04-plan-mode-and-explore-decision-doc/solution/system3-validator.txt, .claude/rules/tests.md, and .claude/commands/review.md.
+
+Artifact: 04-plan-mode-and-explore-decision-doc/solution/system3-validator.txt; project files under .claude/.
 
 ### System 4 — Orchestration
 
 11. **Push work down.** Defects the SQL query returned vs warm-tier total. Name the indexed query. Why does the model never see the full history?
-    → The indexed query is WarmStore.defects_since() in shift_monitor/warm.py, using SELECT * FROM defects WHERE ts > ? ORDER BY ts DESC LIMIT ?, backed by CREATE INDEX idx_defects_ts ON defects(ts). In my submitted System 4 run, evidence/system-4-shift/shift_stdout.log records 17 new defects returned for the April 1 cutoff, out of 40 total defects in the warm tier (metrics.txt). The model never receives the complete defect history because filtering and retrieval happen directly in SQLite. Only the relevant results are passed into the current session, reducing unnecessary context and keeping the orchestration bounded.
+    → The warm SQLite database contained 40 defects, while the query for records since April 1 returned 17 defects. The defects_since() method in warm.py executes SELECT * FROM defects WHERE ts > ? ORDER BY ts DESC LIMIT ?, supported by the idx_defects_ts timestamp index. Filtering and ordering happen in SQL rather than loading all records into Python. This means the model can receive only the relevant records and operational summary instead of the entire defect history on every run.
+Artifact: 04-fork-scratchpad/solution/shift_monitor/warm.py; data/warm.sqlite.
 
 12. **Crash recovery.** The resume-vs-fresh decision and its staleness threshold (`recovery.py`). Why is a fresh start with an injected summary sometimes more reliable than resuming?
-    → `recovery.decide()` uses `STALE_RESUME_THRESHOLD_MINUTES = 30`: with no steps or a completed manifest it returns `"fresh"`; if the last step's timestamp is within 30 minutes of `now` it returns `"resume"`, otherwise `"fresh"` (`shift_monitor/recovery.py`, confirmed by `test_threshold_constant_is_30_minutes` in `evidence/system-4-shift/pytest.log`). A stale partial (older than 30 min, ~1/16 of the 8-hour cycle) may reference tool state or a defect set that has since changed, so replaying it risks acting on inconsistent mid-flight assumptions; restarting fresh but injecting the manifest's captured findings as a summary preserves the useful conclusions while dropping the brittle in-progress state.
+    → The recovery logic in recovery.py uses STALE_RESUME_THRESHOLD_MINUTES = 30. If the last recorded step is within 30 minutes, the system can resume; if the state is stale or unavailable, it chooses a fresh execution. A fresh start with an injected summary can be more reliable because it reconstructs the necessary operational context from persisted state instead of depending on an incomplete or outdated execution history. The test test_threshold_constant_is_30_minutes passed, confirming the configured threshold.
+Artifact: shift_monitor/recovery.py; tests/test_us03_crash_recovery.py.
 
 13. **Small state.** Byte size of your `hot_state.json`. Why does the budget matter for a system run once per shift, indefinitely?
-   → The submitted System 4 hot_state.json is 965 bytes, as recorded in evidence/system-4-shift/metrics.txt. It stores only compact information such as recent defect hashes, the current shift summary, active alerts and threshold statuses. The approximately 5 KB budget matters because the orchestrator runs once per shift indefinitely. Without a size limit, historical information could accumulate across shifts, increasing prompt size, cost and latency. Keeping hot state compact ensures future runs remain predictable and pushes historical information into retrievable warm storage.
-
----
+   → My submitted hot_state.json is 965 bytes. It contains 17 recent defect hashes, the current shift summary, three active alerts, and threshold statuses. Keeping the hot state small matters because a system running once per shift indefinitely would otherwise accumulate unnecessary historical context and increase token usage and processing cost over time. The larger historical records remain in the warm database, while the hot state contains only the information needed for current operational decisions.
+Artifact: 04-fork-scratchpad/solution/data/hot_state.json; verified size: 965 bytes.
 
 ## Part 2 — Synthesis
 
 *Graded on connecting two or more systems. Cite a named file/artifact from each.*
 
 14. **Three layers.** Point to a file/artifact for each layer and justify.
-    → Model: `claims_intake/system_prompt.py` + the `classify_claim` tool calls visible in `evidence/system-1-claims/traces/claim_04_neighbor_injury.jsonl` — the LLM owns the domain judgment (claim type, severity, confidence).
-    → Harness: `run()` in `claims_intake/loop.py` — the deterministic `stop_reason`-driven loop that turns model decisions into tool executions, proven by the 29 passing tests in `evidence/system-1-claims/pytest.log`.
-    → Orchestration: `shift_monitor` `run-shift` pipeline with tiered hot/warm state — `evidence/system-4-shift/shift_stdout.log` (`run_shift start/done`) plus the 661-byte `hot_state.json` — coordinating one bounded invocation per 8-hour shift.
+    → Model: System 1 system_prompt.py and the claim_04_neighbor_injury trace show the model layer. The model interprets the claim, classifies it, and decides which tool to call.
+    → Harness: System 1 loop.py and tools.py show the harness layer. The harness controls the tool-call loop, validates arguments, enforces terminal-action rules, and checks execution budgets.
+    → Orchestration: System 4 shift_monitor/pipeline.py, recovery.py, and data/hot_state.json show the orchestration layer. These components coordinate persisted state, recovery, and the flow of work across shifts.
+
+Together, these layers separate reasoning, execution enforcement, and longer-running workflow management.
+
+Artifact: System 1 system_prompt.py, loop.py, tools.py; System 4 pipeline.py, recovery.py, and hot_state.json.
 
 15. **Deterministic vs prompt.** Cite one behavior guaranteed in code (terminal tool, read-only allowlist, atomic write, byte budget) and one guided by prompt. When is each right?
-    → Guaranteed in code: `route_to_adjuster` in `claims_intake/tools.py` returns a `permanent` error unless `classify_claim` *and* `assess_severity` ran first, and a `terminal_called` guard blocks a second terminal call — invariants that must never depend on model whim. Guided by prompt: *which* severity bucket to pick is left to the model via the dollar-range rules in `system_prompt.py`, reflected in the `high` severity chosen for `claim_04` in `evidence/system-1-claims/summary.md`. Code enforcement is right for safety/ordering invariants; prompt guidance is right for open-ended judgment that can't be exhaustively enumerated.
+    → In System 1, tools.py deterministically prevents a second terminal action through the terminal_called guard. In contrast, the confidence threshold of 0.6 is communicated through system_prompt.py and tool descriptions as guidance to the model, rather than being independently enforced as a Python routing precondition. Deterministic enforcement is appropriate for safety, validation, and state integrity because those rules must not depend on model interpretation. Prompt guidance is appropriate for reasoning and judgment where the model needs flexibility, but critical business constraints should also be validated in code.
+Artifact: System 1 tools.py and system_prompt.py.
 
 16. **Context, two faces.** Compare context management in System 2 (intra-session) and System 4 (cross-session) with cited numbers from both. Same principle, different mechanism — how?
- → System 2 manages context within a conversation: runs/20261214-085850/budget.json shows a reduction from 52,347 to 22,828 tokens (56.39%), preserving the 21,374-token active section while compressing resolved sections. System 4 manages context across separate shifts: evidence/system-4-shift/metrics.txt records a 965-byte hot state, while the warm SQLite tier contains 40 defects, with 17 returned for the April 1 cutoff. Both systems follow the same principle: keep the immediately relevant working context small and preserve the remaining information in retrievable storage. System 2 achieves this through summarization and structured facts; System 4 uses persistent hot and warm storage with indexed SQL retrieval.
+ → System 2 manages context within a conversation by reducing 52,347 tokens to 22,828 tokens, a 56.39% reduction. System 4 manages context across shifts by keeping its hot state at 965 bytes and storing the full warm-tier history separately, with 40 defect records in SQLite. Both systems keep the information needed for the current task readily available while moving less immediately relevant information into a compressed or separately stored form. System 2 uses summarization and context assembly, whereas System 4 uses persistent state tiers and indexed database retrieval.
+Artifact: System 2 budget.json; System 4 data/hot_state.json and data/warm.sqlite.
 
 17. **Reliability you can't see in one run.** Name one behavior a test guarantees that a single successful run would not reveal. Why does it matter before shipping?
-    → `test_antipatterns.py` (part of the 29 in `evidence/system-1-claims/pytest.log`) statically guarantees the loop never drives control flow via string-membership on assistant text or an integer iteration cap. A single green run — even my clean `claim_04` route — can't reveal this: the loop could "work" by accident on these fixtures while being one prose change away from breaking. Before shipping this matters because production inputs vary far more than eight fixtures, and a text-keyed loop would fail silently on the first unexpected phrasing. (System 4's `test_two_forks_produce_independent_scratchpads` similarly guarantees fork isolation that a single non-forked run never exercises.)
+    → System 4 tests verify that two independent forks produce separate scratchpads and that creating a fork does not mutate the base state. A single successful run might show that one fork works, but it would not reveal whether multiple concurrent or sequential investigations accidentally share or overwrite state. The test suite explicitly checks this isolation behavior. This matters before shipping because state contamination can create incorrect findings and affect unrelated investigations.
+Artifact: 04-fork-scratchpad/solution/tests/test_us04_fork_scratchpad.py; final System 4 result: 33 passed in 1.07 seconds.
 
 18. **Blast radius.** Pick one system. What's the blast radius if it misbehaves, and what's the kill switch? Ground it in that system's tools, enforcement points, and state.
-    → System 1. The blast radius is bounded by its seven tools (`claims_intake/tools.py`): the only side effects are appending to `queues/*.jsonl` and `escalations.jsonl` inside the per-run `run_dir` — no tool deletes data or calls an external system, and the `terminal_called` guard prevents double-routing a claim. The kill switch is the `Budget` (token + wall-clock, `max_wall_clock_s=180`) which raises `BudgetExceeded` instead of looping forever, plus `UnexpectedStopReason` which halts loudly on any unplanned `stop_reason`. State is a per-claim `ClaimSession`, so a misbehaving claim can't corrupt its neighbors — and the orchestrator's completion guard (see Q20) now guarantees each claim independently reaches a terminal state (`evidence/system-1-claims/summary.md`: 8/8 terminal).
+    → In System 1, a misbehaving model could misclassify a claim or choose the wrong routing queue, affecting how that individual claim is handled. The blast radius is limited by per-claim session state, separate run records, validated tool arguments, budget checks, and the terminal_called guard in tools.py. Those controls act as the kill switch by preventing duplicate terminal actions and bounding excessive execution, even if the model’s reasoning is imperfect. However, they do not guarantee semantic correctness: in claim_06_low_confidence_escalation, the model assigned confidence 0.6 and routed the claim instead of escalating, showing that execution safety and business-decision accuracy are not the same thing.
+
+Artifacts: System 1 tools.py and the claim_06_low_confidence_escalation run evidence.
 
 ---
 
 ## Part 3 — Honest assessment
 
 19. **What broke.** One thing that failed first try in your environment, and how you fixed it. (If nothing, what you checked to be sure.)
-    → System 1's first live run crashed instantly with `TypeError: Client.__init__() got an unexpected keyword argument 'proxies'`. Root cause: `anthropic==0.39.0` passes a `proxies` kwarg that the freshly-installed `httpx 0.28.1` removed. I fixed it by pinning `httpx<0.28` (resolved to `0.27.2`) in that venv, after which the run completed. I also had to `export ANTHROPIC_BASE_URL=https://claude.vocareum.com` — without it the `voc-` key is sent to `api.anthropic.com` and 401s. Separately, haiku left 5/8 claims `incomplete` and the pre-fix sonnet run left 4/8 (`standout/model-comparison.md`, runs `20260913_112904` and `20260913_113120`), confirming that is genuine model behavior (the model ends its turn in prose instead of calling a terminal tool), not a harness bug — the 29 tests including the anti-pattern suite still pass. I subsequently addressed this at the harness level (see Q20): after strengthening the terminal-action mandate and adding an orchestrator completion guard in `run.py`, the full `--all` sonnet run of record `20260913_131144` now terminates 8/8 with 0 incomplete (`evidence/system-1-claims/summary.md`).
+    → During setup, I treated the environment as the first thing to verify because three of the four systems depend on the shared Claude API configuration. I checked that the capstone was running in the provided Python 3.13 workspace and that the required Claude environment variables were available before running the systems. After that verification, I confirmed the environment by running the claims system successfully and producing the submitted run artifacts, including the later Haiku run 20261211_112841, which processed all eight fixtures. This gave me evidence that the provided workspace configuration was healthy enough for the capstone workflow.
 
-20. **What you'd change.** One architectural decision you'd make differently, grounded in what you observed — and what I then implemented.
-    → One honest caveat: claim_06_low_confidence_escalation was designed to escalate, but in run 20261211_112841 the model classified it as property_damage with high severity and routed it in 5 turns. The expected outcome is informational rather than asserted by the tests. The harness completion guard guarantees a terminal outcome, but it does not guarantee a particular classification or confidence judgment. Forcing escalation would require overriding the model's own confidence assessment, which the design intentionally leaves to the model.
+Artifacts: terminal output showing python --version and environment verification, plus System 1 runs/20261211_112841/summary.md.
+
+20. **What you'd change.** One architectural decision you'd make differently, grounded in what you observed.
+    → I would strengthen the separation between terminal execution success and semantic outcome validation in System 1. In the submitted run, claim_06_low_confidence_escalation was expected to escalate, but the model assigned confidence 0.6 and routed it as property_damage. The configured threshold allowed routing at 0.6, and the harness checked that a terminal action occurred rather than enforcing the fixture's expected outcome. My proposed improvement is to add explicit fixture-outcome evaluation and stronger escalation rules for ambiguous claims so that a technically valid route cannot silently count as a correct business decision.
+
+Artifact: System 1 runs/20261211_112841/summary.md, claim_06_low_confidence_escalation.jsonl, and the corresponding fixture JSON.
